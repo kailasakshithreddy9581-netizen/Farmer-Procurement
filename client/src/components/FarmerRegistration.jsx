@@ -33,7 +33,6 @@ function FarmerRegistration({ onRegistrationSuccess, onSwitchToLogin, language =
   const [loading, setLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
   const [successMessage, setSuccessMessage] = useState('');
-  const [demoOtp, setDemoOtp] = useState(null);
   const [resendTimer, setResendTimer] = useState(0);
 
   useEffect(() => {
@@ -72,10 +71,9 @@ function FarmerRegistration({ onRegistrationSuccess, onSwitchToLogin, language =
       });
 
       if (response.data.success) {
-        const receivedOtp = response.data.otp || response.data.demoOtp || '123456';
         setStep(2);
-        setDemoOtp(receivedOtp);
-        setOtp(receivedOtp);
+        setOtp('');
+        setSuccessMessage(response.data.message || `OTP sent via SMS to +91 ${cleanPhone}`);
         setResendTimer(30);
       }
     } catch (error) {
@@ -137,7 +135,8 @@ function FarmerRegistration({ onRegistrationSuccess, onSwitchToLogin, language =
         purpose: 'farmer_register'
       });
       if (response.data?.success) {
-        setDemoOtp(response.data.otp || response.data.demoOtp || '123456');
+        setOtp('');
+        setSuccessMessage(response.data.message || 'A new OTP has been sent via SMS.');
         setResendTimer(30);
       }
     } catch (err) {
@@ -402,19 +401,16 @@ function FarmerRegistration({ onRegistrationSuccess, onSwitchToLogin, language =
             onSubmit={handleVerifyFarmerOtp}
             className="form-body"
           >
-            {/* Demo OTP for Testing Box */}
+            {/* SMS Sent Confirmation Box */}
             <div
-              className="alert alert-info demo-otp-box"
-              style={{ cursor: 'pointer', marginBottom: '1rem' }}
-              onClick={() => setOtp(demoOtp || '123456')}
-              title="Click to auto-fill OTP"
+              className="alert alert-info"
+              style={{ marginBottom: '1rem' }}
             >
               <CheckCircle2 size={18} />
               <div>
-                <strong>{t.demoOtpBadge || 'Demo OTP for Testing:'} </strong>
-                <span className="otp-highlight">{demoOtp || '123456'}</span>
-                <span style={{ marginLeft: '0.5rem', fontSize: '0.8rem', color: '#047857', fontWeight: 'bold' }}>
-                  (👆 Click to auto-fill)
+                <strong>OTP sent via SMS to +91 {formData?.phone?.trim() || ''}</strong>
+                <span style={{ display: 'block', fontSize: '0.82rem', marginTop: '0.2rem' }}>
+                  Please check your mobile messages and enter the 6-digit verification code below.
                 </span>
               </div>
             </div>

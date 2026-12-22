@@ -41,7 +41,6 @@ function MandalOfficerPortal({ language = 'en' }) {
   const [authStep, setAuthStep] = useState(1);
   const [loading, setLoading] = useState(false);
   const [authError, setAuthError] = useState('');
-  const [demoOtp, setDemoOtp] = useState(null);
   const [resendTimer, setResendTimer] = useState(0);
 
   // Register Form
@@ -120,10 +119,8 @@ function MandalOfficerPortal({ language = 'en' }) {
       });
 
       if (res.data.success) {
-        const receivedOtp = res.data.otp || res.data.demoOtp || '123456';
         setAuthStep(2);
-        setDemoOtp(receivedOtp);
-        setOtp(receivedOtp);
+        setOtp('');
         setResendTimer(30);
       }
     } catch (err) {
@@ -281,16 +278,13 @@ function MandalOfficerPortal({ language = 'en' }) {
             {authStep === 2 && (
               <div
                 className="auth-alert alert-info"
-                style={{ cursor: 'pointer', marginBottom: '1rem' }}
-                onClick={() => setOtp(demoOtp || '123456')}
-                title="Click to auto-fill OTP"
+                style={{ marginBottom: '1rem' }}
               >
                 <CheckCircle2 size={18} />
                 <div>
-                  <strong>Mandal Officer Login OTP: </strong>
-                  <span className="otp-pill">{demoOtp || '123456'}</span>
-                  <span style={{ marginLeft: '0.5rem', fontSize: '0.8rem', color: '#047857', fontWeight: 'bold' }}>
-                    (👆 Click to auto-fill)
+                  <strong>OTP sent via SMS to +91 {phone.trim()}</strong>
+                  <span style={{ display: 'block', fontSize: '0.82rem', marginTop: '0.2rem' }}>
+                    Please check your mobile messages and enter the 6-digit code below.
                   </span>
                 </div>
               </div>

@@ -25,8 +25,8 @@ function FarmerLogin({ onLoginSuccess, onSwitchToRegister, language = 'en' }) {
   const [step, setStep] = useState(1); // 1: Enter Phone, 2: Enter OTP
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [demoOtp, setDemoOtp] = useState(null);
   const [resendTimer, setResendTimer] = useState(0);
+  const [statusMessage, setStatusMessage] = useState('');
 
   useEffect(() => {
     let interval = null;
@@ -41,6 +41,7 @@ function FarmerLogin({ onLoginSuccess, onSwitchToRegister, language = 'en' }) {
   const handleSendOtp = async (e) => {
     if (e) e.preventDefault();
     setError('');
+    setStatusMessage('');
 
     const cleanPhone = phone.trim();
     if (!cleanPhone || cleanPhone.length < 10) {
@@ -56,10 +57,9 @@ function FarmerLogin({ onLoginSuccess, onSwitchToRegister, language = 'en' }) {
       });
 
       if (response.data.success) {
-        const receivedOtp = response.data.otp || response.data.demoOtp || '123456';
         setStep(2);
-        setDemoOtp(receivedOtp);
-        setOtp(receivedOtp);
+        setOtp('');
+        setStatusMessage(response.data.message || `OTP sent via SMS to +91 ${cleanPhone}`);
         setResendTimer(30);
       }
     } catch (err) {
@@ -148,17 +148,14 @@ function FarmerLogin({ onLoginSuccess, onSwitchToRegister, language = 'en' }) {
           <motion.div
             initial={{ opacity: 0, scale: 0.95 }}
             animate={{ opacity: 1, scale: 1 }}
-            className="alert alert-info demo-otp-box"
-            style={{ cursor: 'pointer', marginBottom: '1.25rem' }}
-            onClick={() => setOtp(demoOtp || '123456')}
-            title="Click to auto-fill OTP"
+            className="alert alert-info"
+            style={{ marginBottom: '1.25rem' }}
           >
             <CheckCircle2 size={18} />
             <div>
-              <strong>{t.demoOtpBadge || 'Demo OTP for Testing:'} </strong>
-              <span className="otp-highlight">{demoOtp || '123456'}</span>
-              <span style={{ marginLeft: '0.5rem', fontSize: '0.8rem', color: '#047857', fontWeight: 'bold' }}>
-                (👆 Click to auto-fill)
+              <strong>{statusMessage || `OTP sent via SMS to +91 ${phone.trim()}`}</strong>
+              <span style={{ display: 'block', fontSize: '0.82rem', marginTop: '0.2rem' }}>
+                Please check your mobile messages and enter the 6-digit verification code below.
               </span>
             </div>
           </motion.div>

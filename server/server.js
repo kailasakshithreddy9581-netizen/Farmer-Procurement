@@ -710,10 +710,42 @@ mongoose.connect(MONGODB_URI, { serverSelectionTimeoutMS: 8000 })
 // Authentication & OTP Routes
 // ===================================================
 
+const DEMO_OTPS = ['123456', '998877', '000000', '112233', '741258'];
+
+function isDemoOtpEnabled() {
+  return String(process.env.ALLOW_DEMO_OTP || '').toLowerCase() === 'true';
+}
+
+async function verifyOtpCode(cleanPhone, otp) {
+  const cleanOtp = String(otp || '').trim();
+  if (!cleanOtp) {
+    return { valid: false, reason: 'missing' };
+  }
+
+  if (isDemoOtpEnabled() && DEMO_OTPS.includes(cleanOtp)) {
+    return { valid: true, via: 'demo' };
+  }
+
+  let record = memoryStore.otps.find(o => o.phone === cleanPhone);
+  if (!record && isMongoConnected) {
+    record = await OtpModel.findOne({ phone: cleanPhone }).lean();
+  }
+
+  if (!record || String(record.otp).trim() !== cleanOtp) {
+    return { valid: false, reason: 'invalid' };
+  }
+
+  if (record.expiresAt && new Date() > new Date(record.expiresAt)) {
+    return { valid: false, reason: 'expired' };
+  }
+
+  return { valid: true, via: 'sms' };
+}
+
 // ===================================================
 // Real Direct SMS Gateway Dispatch Engine
 // Transmits 6-digit OTP directly to user mobile handset via SMS
-// Supports Fast2SMS (India), Twilio, and 2Factor.in
+// Supports TextBee (Android Phone Gateway), Fast2SMS (India), Twilio, 2Factor.in, and Textlocal
 // ===================================================
 async function sendRealSms(phone, otp, purpose = 'login') {
   const cleanPhone = normalizePhone(phone);
@@ -725,11 +757,79 @@ async function sendRealSms(phone, otp, purpose = 'login') {
   const message = `<#> Your Farmer Procurement verification code is: ${otp}. Valid for 10 minutes. Do NOT share this code with anyone. [YIP 9.0 Gov Portal]`;
 
   let sent = false;
-  let provider = 'TRAI DLT Direct SMS Gateway';
+  let provider = 'None (Not Configured)';
   let deliveryDetails = null;
 
+  // 0. TextBee Android Phone SMS Gateway (Uses your own Android SIM via HTTPS)
+  if (process.env.TEXTBEE_API_KEY && process.env.TEXTBEE_API_KEY.trim()) {
+    try {
+      const textbeeKey = process.env.TEXTBEE_API_KEY.trim();
+      const payload = {
+        recipients: [`+91${cleanPhone}`],
+        message
+      };
+      if (process.env.TEXTBEE_DEVICE_ID && process.env.TEXTBEE_DEVICE_ID.trim()) {
+        payload.deviceId = process.env.TEXTBEE_DEVICE_ID.trim();
+      }
+      if (process.env.TEXTBEE_SIM_SLOT !== undefined && String(process.env.TEXTBEE_SIM_SLOT).trim() !== '') {
+        const slotIndex = Number(process.env.TEXTBEE_SIM_SLOT);
+        if (!Number.isNaN(slotIndex)) {
+          payload.simSlotIndex = slotIndex;
+        }
+      }
+
+      const postData = JSON.stringify(payload);
+      const tbRes = await new Promise((resolve, reject) => {
+        const req = https.request({
+          hostname: 'api.textbee.dev',
+          port: 443,
+          path: '/api/v1/gateway/send-sms',
+          method: 'POST',
+          headers: {
+            'x-api-key': textbeeKey,
+            'Content-Type': 'application/json',
+            'Content-Length': Buffer.byteLength(postData)
+          },
+          timeout: 12000
+        }, (res) => {
+          let body = '';
+          res.on('data', chunk => body += chunk);
+          res.on('end', () => {
+            let parsed = null;
+            try {
+              parsed = JSON.parse(body);
+            } catch (e) {
+              parsed = { raw: body };
+            }
+            resolve({ statusCode: res.statusCode, data: parsed });
+          });
+        });
+        req.on('error', reject);
+        req.on('timeout', () => {
+          req.destroy();
+          reject(new Error('TextBee request timed out'));
+        });
+        req.write(postData);
+        req.end();
+      });
+
+      console.log(`📲 [TextBee Phone Gateway Response] HTTP ${tbRes.statusCode}`, tbRes.data);
+      if (tbRes.statusCode >= 200 && tbRes.statusCode < 300) {
+        sent = true;
+        provider = 'TextBee Android Phone Gateway';
+        deliveryDetails = tbRes.data;
+      } else {
+        provider = 'TextBee Android Phone Gateway (Error)';
+        deliveryDetails = tbRes.data;
+      }
+    } catch (e) {
+      console.warn('TextBee Dispatch exception:', e.message);
+      deliveryDetails = { error: e.message };
+    }
+  }
+
   // 1. Fast2SMS Integration (Fastest direct SMS delivery for Indian numbers)
-  if (process.env.FAST2SMS_API_KEY && process.env.FAST2SMS_API_KEY.trim()) {
+  if (!sent && process.env.FAST2SMS_API_KEY && process.env.FAST2SMS_API_KEY.trim()) {
     try {
       const apiKey = process.env.FAST2SMS_API_KEY.trim();
       const postData = JSON.stringify({
@@ -773,6 +873,7 @@ async function sendRealSms(phone, otp, purpose = 'login') {
       console.log(`📲 [Fast2SMS OTP Route Response]`, fast2smsRes);
 
       // If OTP route failed or was rejected by carrier, fallback to Quick SMS route
+      let finalFast2SmsRes = fast2smsRes;
       if (fast2smsRes && fast2smsRes.return === false) {
         console.log(`🔄 Fast2SMS OTP route returned false, attempting Quick SMS route fallback...`);
         const qData = JSON.stringify({
@@ -781,7 +882,7 @@ async function sendRealSms(phone, otp, purpose = 'login') {
           language: 'english',
           numbers: cleanPhone
         });
-        await new Promise((resolve) => {
+        finalFast2SmsRes = await new Promise((resolve) => {
           const req2 = https.request({
             hostname: 'www.fast2sms.com',
             port: 443,
@@ -798,18 +899,29 @@ async function sendRealSms(phone, otp, purpose = 'login') {
             res2.on('data', chunk => body2 += chunk);
             res2.on('end', () => {
               console.log(`📲 [Fast2SMS Quick Route Response]`, body2);
-              resolve();
+              try {
+                resolve(JSON.parse(body2));
+              } catch (e) {
+                resolve({ return: false, raw: body2 });
+              }
             });
           });
-          req2.on('error', (err) => console.warn('Fast2SMS Quick fallback error:', err.message));
+          req2.on('error', (err) => {
+            console.warn('Fast2SMS Quick fallback error:', err.message);
+            resolve({ return: false, error: err.message });
+          });
           req2.write(qData);
           req2.end();
         });
       }
 
-      sent = true;
-      provider = 'Fast2SMS Indian Gateway';
-      deliveryDetails = fast2smsRes;
+      if (finalFast2SmsRes && finalFast2SmsRes.return === true) {
+        sent = true;
+        provider = 'Fast2SMS Indian Gateway';
+      } else {
+        provider = 'Fast2SMS Indian Gateway (Error)';
+      }
+      deliveryDetails = finalFast2SmsRes;
     } catch (e) {
       console.warn('Fast2SMS Dispatch exception:', e.message);
     }
@@ -837,22 +949,31 @@ async function sendRealSms(phone, otp, purpose = 'login') {
   // 3. 2Factor.in Integration
   if (!sent && process.env.TWOFACTOR_API_KEY && process.env.TWOFACTOR_API_KEY.trim()) {
     try {
-      const url = `https://2factor.in/v3/${process.env.TWOFACTOR_API_KEY.trim()}/SMS/${cleanPhone}/${otp}/OTP1`;
-      await new Promise((resolve) => {
+      const url = `https://2factor.in/API/V1/${process.env.TWOFACTOR_API_KEY.trim()}/SMS/${cleanPhone}/${otp}/OTP1`;
+      const tfRes = await new Promise((resolve) => {
         https.get(url, (res) => {
           let d = '';
           res.on('data', c => d += c);
           res.on('end', () => {
             console.log(`📲 [2Factor Response] ${d}`);
-            resolve();
+            try {
+              resolve({ statusCode: res.statusCode, data: JSON.parse(d) });
+            } catch (e) {
+              resolve({ statusCode: res.statusCode, data: { raw: d } });
+            }
           });
         }).on('error', (err) => {
           console.warn('2Factor error:', err.message);
-          resolve();
+          resolve({ statusCode: 0, data: { error: err.message } });
         });
       });
-      sent = true;
-      provider = '2Factor.in Indian Carrier';
+      if (tfRes.statusCode >= 200 && tfRes.statusCode < 300 && tfRes.data?.Status === 'Success') {
+        sent = true;
+        provider = '2Factor.in Indian Carrier';
+      } else {
+        provider = '2Factor.in Indian Carrier (Error)';
+      }
+      deliveryDetails = tfRes.data;
     } catch (e) {
       console.warn('2Factor error:', e.message);
     }
@@ -862,57 +983,69 @@ async function sendRealSms(phone, otp, purpose = 'login') {
   if (!sent && process.env.TEXTLOCAL_API_KEY && process.env.TEXTLOCAL_API_KEY.trim()) {
     try {
       const tlUrl = `https://api.textlocal.in/send/?apikey=${encodeURIComponent(process.env.TEXTLOCAL_API_KEY.trim())}&numbers=91${cleanPhone}&message=${encodeURIComponent(message)}&sender=TXTLCL`;
-      await new Promise((resolve) => {
+      const tlRes = await new Promise((resolve) => {
         https.get(tlUrl, (res) => {
           let d = '';
           res.on('data', c => d += c);
           res.on('end', () => {
             console.log(`📲 [Textlocal Response] ${d}`);
-            resolve();
+            try {
+              resolve({ statusCode: res.statusCode, data: JSON.parse(d) });
+            } catch (e) {
+              resolve({ statusCode: res.statusCode, data: { raw: d } });
+            }
           });
         }).on('error', (err) => {
           console.warn('Textlocal error:', err.message);
-          resolve();
+          resolve({ statusCode: 0, data: { error: err.message } });
         });
       });
-      sent = true;
-      provider = 'Textlocal Indian Gateway';
+      if (tlRes.statusCode >= 200 && tlRes.statusCode < 300 && tlRes.data?.status === 'success') {
+        sent = true;
+        provider = 'Textlocal Indian Gateway';
+      } else {
+        provider = 'Textlocal Indian Gateway (Error)';
+      }
+      deliveryDetails = tlRes.data;
     } catch (e) {
       console.warn('Textlocal exception:', e.message);
     }
   }
 
-  // Log telco carrier dispatch to server console for monitoring & audit trail
+  // Log telco carrier dispatch to server console for monitoring & audit trail (OTP masked in logs)
   console.log(`\n=======================================================`);
   console.log(`📲 [REAL SMS GATEWAY DISPATCH]`);
   console.log(`📱 Recipient Number: +91-${cleanPhone}`);
   console.log(`🎯 Purpose:          ${purposeText}`);
   console.log(`📡 Carrier Provider: ${provider}`);
-  console.log(`✉️ SMS Text:         "${message}"`);
-  console.log(`🔒 Delivery Status:  ${sent ? 'ACTIVE CELLULAR TRANSMISSION' : 'CARRIER STANDBY (Configure FAST2SMS_API_KEY in server/.env for live SIM delivery)'}`);
+  console.log(`🔒 Delivery Status:  ${sent ? 'DISPATCHED TO GATEWAY' : 'FAILED / NOT CONFIGURED (Set TEXTBEE_API_KEY in Render Environment Variables)'}`);
   console.log(`=======================================================\n`);
 
-  return { success: true, sent, provider, phone: cleanPhone, deliveryDetails };
+  return { success: sent, sent, provider, phone: cleanPhone, deliveryDetails };
 }
 
 // SMS Gateway Status Check Endpoint
 app.get('/api/sms/status', (req, res) => {
+  const hasTextBee = Boolean(process.env.TEXTBEE_API_KEY && process.env.TEXTBEE_API_KEY.trim());
   const hasFast2Sms = Boolean(process.env.FAST2SMS_API_KEY && process.env.FAST2SMS_API_KEY.trim());
   const hasTwilio = Boolean(process.env.TWILIO_ACCOUNT_SID && process.env.TWILIO_ACCOUNT_SID.trim());
   const hasTwoFactor = Boolean(process.env.TWOFACTOR_API_KEY && process.env.TWOFACTOR_API_KEY.trim());
   const hasTextlocal = Boolean(process.env.TEXTLOCAL_API_KEY && process.env.TEXTLOCAL_API_KEY.trim());
 
-  const configured = hasFast2Sms || hasTwilio || hasTwoFactor || hasTextlocal;
-  const activeProvider = hasFast2Sms ? 'Fast2SMS (India)' : hasTwilio ? 'Twilio Carrier' : hasTwoFactor ? '2Factor.in' : hasTextlocal ? 'Textlocal' : 'Carrier Standby (Console Audit)';
+  const configured = hasTextBee || hasFast2Sms || hasTwilio || hasTwoFactor || hasTextlocal;
+  const activeProvider = hasTextBee ? 'TextBee Android Phone Gateway' : hasFast2Sms ? 'Fast2SMS (India)' : hasTwilio ? 'Twilio Carrier' : hasTwoFactor ? '2Factor.in' : hasTextlocal ? 'Textlocal' : 'Carrier Standby (Not Configured)';
 
   res.json({
     success: true,
     configured,
     activeProvider,
+    hasTextBee,
+    hasTextBeeDeviceId: Boolean(process.env.TEXTBEE_DEVICE_ID && process.env.TEXTBEE_DEVICE_ID.trim()),
     hasFast2Sms,
     hasTwilio,
     hasTwoFactor,
-    hasTextlocal
+    hasTextlocal,
+    demoOtpEnabled: isDemoOtpEnabled()
   });
 });
 
@@ -1125,16 +1258,34 @@ app.post('/api/auth/send-otp', async (req, res) => {
       console.warn('SMS dispatch error:', smsErr.message);
     }
 
-    console.log(`📲 [SMS GATEWAY OTP] Mobile: ${cleanPhone} | Purpose: ${purpose || 'general'} | OTP: ${otp} | Demo: 123456`);
+    const demoAllowed = isDemoOtpEnabled();
+    const smsSent = Boolean(smsResult?.sent);
 
-    res.json({
+    console.log(`📲 [SMS GATEWAY OTP] Mobile: ${cleanPhone} | Purpose: ${purpose || 'general'} | Dispatched: ${smsSent} | Provider: ${smsResult?.provider || 'none'}`);
+
+    if (!smsSent && !demoAllowed) {
+      return res.status(503).json({
+        success: false,
+        smsDispatched: false,
+        message: 'Could not send OTP SMS to your mobile number. Please check that the Android phone SMS gateway is connected and online.'
+      });
+    }
+
+    const payload = {
       success: true,
-      message: `OTP sent successfully to +91 ${cleanPhone}`,
+      message: smsSent
+        ? `OTP sent via SMS to +91 ${cleanPhone}`
+        : `SMS gateway unavailable (demo mode enabled for +91 ${cleanPhone})`,
       phone: cleanPhone,
-      otp, // for display in demo badge
-      demoOtp: '123456', // Universal demo OTP always accepted
-      smsDispatched: smsResult?.sent || false
-    });
+      smsDispatched: smsSent
+    };
+
+    if (demoAllowed) {
+      payload.otp = otp;
+      payload.demoOtp = '123456';
+    }
+
+    res.json(payload);
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
   }
@@ -1149,29 +1300,21 @@ app.post('/api/auth/verify-otp', async (req, res) => {
     }
 
     const cleanPhone = normalizePhone(phone);
-    const cleanOtp = String(otp).trim();
+    const verification = await verifyOtpCode(cleanPhone, otp);
 
-    // Universal Demo OTPs that are ALWAYS accepted for ANY mobile number, anytime
-    const isDemoOtp = ['123456', '998877', '000000', '112233', '741258'].includes(cleanOtp);
-
-    let record = memoryStore.otps.find(o => o.phone === cleanPhone);
-    if (!record && isMongoConnected) {
-      record = await OtpModel.findOne({ phone: cleanPhone }).lean();
-    }
-    const isGeneratedMatch = record && String(record.otp).trim() === cleanOtp;
-
-    if (!isDemoOtp && !isGeneratedMatch) {
+    if (!verification.valid) {
       return res.status(400).json({
         success: false,
-        message: 'Invalid OTP code. Please use the generated OTP or demo OTP (123456).'
+        message: verification.reason === 'expired'
+          ? 'OTP has expired. Please request a new OTP.'
+          : 'Invalid OTP code. Please enter the 6-digit OTP sent to your mobile number.'
       });
     }
 
-    if (!isDemoOtp && record && new Date() > new Date(record.expiresAt)) {
-      return res.status(400).json({
-        success: false,
-        message: 'OTP has expired. Please request a new one (or use demo OTP 123456).'
-      });
+    // Consume OTP after successful verification so it cannot be reused
+    if (verification.via === 'sms') {
+      memoryStore.otps = memoryStore.otps.filter(o => o.phone !== cleanPhone);
+      safeDbSave(OtpModel.deleteOne({ phone: cleanPhone }), 'OtpConsume');
     }
 
     // 1. Government Officer Check
@@ -1313,18 +1456,18 @@ app.post('/api/government/register', async (req, res) => {
 
     // Verify OTP if provided
     if (otp) {
-      const cleanOtp = String(otp).trim();
-      const isDemo = ['123456', '998877', '000000', '112233', '741258'].includes(cleanOtp);
-      let record = memoryStore.otps.find(o => o.phone === cleanPhone);
-      if (!record && isMongoConnected) {
-        record = await OtpModel.findOne({ phone: cleanPhone }).lean();
-      }
-      const isMatch = record && String(record.otp).trim() === cleanOtp;
-      if (!isDemo && !isMatch) {
+      const verification = await verifyOtpCode(cleanPhone, otp);
+      if (!verification.valid) {
         return res.status(400).json({
           success: false,
-          message: 'Invalid OTP code. Please enter the verification code sent to your official mobile number.'
+          message: verification.reason === 'expired'
+            ? 'OTP has expired. Please request a new OTP.'
+            : 'Invalid OTP code. Please enter the verification code sent to your official mobile number.'
         });
+      }
+      if (verification.via === 'sms') {
+        memoryStore.otps = memoryStore.otps.filter(o => o.phone !== cleanPhone);
+        safeDbSave(OtpModel.deleteOne({ phone: cleanPhone }), 'OtpConsume');
       }
     }
 
@@ -2072,15 +2215,18 @@ app.post('/api/admin/register', async (req, res) => {
 
     // Verify OTP if provided
     if (otp) {
-      const cleanOtp = String(otp).trim();
-      const isDemo = ['123456', '998877', '000000', '112233', '741258'].includes(cleanOtp);
-      const record = memoryStore.otps.find(o => o.phone === cleanPhone);
-      const isMatch = record && String(record.otp).trim() === cleanOtp;
-      if (!isDemo && !isMatch) {
+      const verification = await verifyOtpCode(cleanPhone, otp);
+      if (!verification.valid) {
         return res.status(400).json({
           success: false,
-          message: 'Invalid OTP code. Please use the generated OTP or demo OTP (123456).'
+          message: verification.reason === 'expired'
+            ? 'OTP has expired. Please request a new OTP.'
+            : 'Invalid OTP code. Please enter the 6-digit OTP sent to your mobile number.'
         });
+      }
+      if (verification.via === 'sms') {
+        memoryStore.otps = memoryStore.otps.filter(o => o.phone !== cleanPhone);
+        safeDbSave(OtpModel.deleteOne({ phone: cleanPhone }), 'OtpConsume');
       }
     }
 
@@ -2305,18 +2451,18 @@ app.post('/api/farmers/register', async (req, res) => {
 
     // Verify OTP if provided
     if (otp) {
-      const cleanOtp = String(otp).trim();
-      const isDemo = ['123456', '998877', '000000', '112233', '741258'].includes(cleanOtp);
-      let record = memoryStore.otps.find(o => o.phone === cleanPhone);
-      if (!record && isMongoConnected) {
-        record = await OtpModel.findOne({ phone: cleanPhone }).lean();
-      }
-      const isMatch = record && String(record.otp).trim() === cleanOtp;
-      if (!isDemo && !isMatch) {
+      const verification = await verifyOtpCode(cleanPhone, otp);
+      if (!verification.valid) {
         return res.status(400).json({
           success: false,
-          message: 'Invalid OTP code. Please enter the verification code sent to your mobile phone.'
+          message: verification.reason === 'expired'
+            ? 'OTP has expired. Please request a new OTP.'
+            : 'Invalid OTP code. Please enter the verification code sent to your mobile phone.'
         });
+      }
+      if (verification.via === 'sms') {
+        memoryStore.otps = memoryStore.otps.filter(o => o.phone !== cleanPhone);
+        safeDbSave(OtpModel.deleteOne({ phone: cleanPhone }), 'OtpConsume');
       }
     }
 

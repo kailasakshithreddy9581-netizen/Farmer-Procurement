@@ -33,6 +33,7 @@ function FarmerRegistration({ onRegistrationSuccess, onSwitchToLogin, language =
   const [loading, setLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
   const [successMessage, setSuccessMessage] = useState('');
+  const [otpStatusMessage, setOtpStatusMessage] = useState('');
   const [resendTimer, setResendTimer] = useState(0);
 
   useEffect(() => {
@@ -60,6 +61,7 @@ function FarmerRegistration({ onRegistrationSuccess, onSwitchToLogin, language =
     setLoading(true);
     setErrorMessage('');
     setSuccessMessage('');
+    setOtpStatusMessage('');
 
     try {
       const cleanPhone = data.phone.trim();
@@ -73,7 +75,7 @@ function FarmerRegistration({ onRegistrationSuccess, onSwitchToLogin, language =
       if (response.data.success) {
         setStep(2);
         setOtp('');
-        setSuccessMessage(response.data.message || `OTP sent via SMS to +91 ${cleanPhone}`);
+        setOtpStatusMessage(response.data.message || `OTP sent via SMS to +91 ${cleanPhone}`);
         setResendTimer(30);
       }
     } catch (error) {
@@ -136,7 +138,7 @@ function FarmerRegistration({ onRegistrationSuccess, onSwitchToLogin, language =
       });
       if (response.data?.success) {
         setOtp('');
-        setSuccessMessage(response.data.message || 'A new OTP has been sent via SMS.');
+        setOtpStatusMessage(response.data.message || 'A new OTP has been sent via SMS.');
         setResendTimer(30);
       }
     } catch (err) {
@@ -408,7 +410,7 @@ function FarmerRegistration({ onRegistrationSuccess, onSwitchToLogin, language =
             >
               <CheckCircle2 size={18} />
               <div>
-                <strong>OTP sent via SMS to +91 {formData?.phone?.trim() || ''}</strong>
+                <strong>{otpStatusMessage || `OTP sent via SMS to +91 ${formData?.phone?.trim() || ''}`}</strong>
                 <span style={{ display: 'block', fontSize: '0.82rem', marginTop: '0.2rem' }}>
                   Please check your mobile messages and enter the 6-digit verification code below.
                 </span>

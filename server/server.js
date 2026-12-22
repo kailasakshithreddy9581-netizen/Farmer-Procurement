@@ -1209,8 +1209,8 @@ app.post('/api/auth/send-otp', async (req, res) => {
         safeDbSave(AdminModel.create(admin), 'AutoAdmin');
       }
     }
-    // 3. Farmer Login / Registration (default) - ensure farmer exists or auto-provision farmer
-    else {
+    // 3. Farmer Login (default) - do NOT pre-create dummy farmer during registration
+    else if (purpose !== 'farmer_register') {
       let farmer = memoryStore.farmers.find(f => f.phone === cleanPhone);
       if (!farmer && isMongoConnected) {
         farmer = await FarmerModel.findOne({ phone: cleanPhone }).lean();

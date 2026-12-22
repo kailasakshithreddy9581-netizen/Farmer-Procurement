@@ -747,15 +747,16 @@ async function verifyOtpCode(cleanPhone, otp) {
 // Transmits 6-digit OTP directly to user mobile handset via SMS
 // Supports TextBee (Android Phone Gateway), Fast2SMS (India), Twilio, 2Factor.in, and Textlocal
 // ===================================================
-async function sendRealSms(phone, otp, purpose = 'login') {
+async function sendRealSms(phone, otp, purpose = 'login', customMessage = null) {
   const cleanPhone = normalizePhone(phone);
   const purposeText =
+    purpose.includes('ivr') ? 'IVR Slot Booking Confirmation' :
     purpose.includes('admin') ? 'Centre Admin Portal' :
     purpose.includes('government') || purpose.includes('officer') ? 'Government Officer Portal' :
     'Farmer Procurement Portal';
 
   // Keep message short and plain to avoid Indian carrier P2P OTP/spam filtering on personal SIMs
-  const message = `Farmer Procurement login code: ${otp} (valid for 10 min)`;
+  const message = customMessage || `Farmer Procurement login code: ${otp} (valid for 10 min)`;
 
   let sent = false;
   let provider = 'None (Not Configured)';
@@ -833,11 +834,20 @@ async function sendRealSms(phone, otp, purpose = 'login') {
   if (!sent && process.env.FAST2SMS_API_KEY && process.env.FAST2SMS_API_KEY.trim()) {
     try {
       const apiKey = process.env.FAST2SMS_API_KEY.trim();
-      const postData = JSON.stringify({
-        route: 'otp',
-        variables_values: otp,
-        numbers: cleanPhone
-      });
+      const postData = JSON.stringify(
+        customMessage
+          ? {
+              route: 'q',
+              message: customMessage,
+              language: 'english',
+              numbers: cleanPhone
+            }
+          : {
+              route: 'otp',
+              variables_values: otp,
+              numbers: cleanPhone
+            }
+      );
 
       const fast2smsRes = await new Promise((resolve, reject) => {
         const req = https.request({
@@ -947,8 +957,8 @@ async function sendRealSms(phone, otp, purpose = 'login') {
     }
   }
 
-  // 3. 2Factor.in Integration
-  if (!sent && process.env.TWOFACTOR_API_KEY && process.env.TWOFACTOR_API_KEY.trim()) {
+  // 3. 2Factor.in Integration (OTP template only)
+  if (!sent && !customMessage && process.env.TWOFACTOR_API_KEY && process.env.TWOFACTOR_API_KEY.trim()) {
     try {
       const url = `https://2factor.in/API/V1/${process.env.TWOFACTOR_API_KEY.trim()}/SMS/${cleanPhone}/${otp}/OTP1`;
       const tfRes = await new Promise((resolve) => {
@@ -2793,16 +2803,17 @@ app.get('/api/payments/booking/:bookingId', (req, res) => {
 // ===================================================
 
 app.post('/api/ivr/call-flow', (req, res) => {
-  const { step, input, phone, crop, dateChoice, centerChoice } = req.body;
+  const { step } = req.body;
 
   // Step 1: Language Greeting
   if (step === 1) {
     return res.json({
       step: 1,
-      voicePrompt: 'Welcome to Kisan Procurement Toll-Free System. For Telugu press 1, for Hindi press 2, for English press 3.',
-      voicePromptTe: 'రైతు ధాన్య సేకరణ టోల్‌ఫ్రీ సేవకు స్వాగతం. తెలుగు కొరకు 1 నొక్కండి, హిందీ కొరకు 2, ఇంగ్లీష్ కొరకు 3 నొక్కండి.',
-      voicePromptHi: 'किसान खरीद टोल-फ्री सेवा में आपका स्वागत है। तेलुगु के लिए 1, हिंदी के लिए 2, अंग्रेजी के लिए 3 दबाएं।',
-      options: ['1: Telugu', '2: Hindi', '3: English']
+      voicePrompt: 'Welcome to Kisan Procurement Toll-Free System. For Telugu press 1, for Hindi press 2, for English press 3, for Malayalam press 4.',
+      voicePromptTe: 'రైతు ధాన్య సేకరణ టోల్‌ఫ్రీ సేవకు స్వాగతం. తెలుగు కొరకు 1 నొక్కండి, హిందీ కొరకు 2, ఇంగ్లీష్ కొరకు 3, మలయాళం కొరకు 4 నొక్కండి.',
+      voicePromptHi: 'किसान खरीद टोल-फ्री सेवा में आपका स्वागत है। तेलुगु के लिए 1, हिंदी के लिए 2, अंग्रेजी के लिए 3, मलयालम के लिए 4 दबाएं।',
+      voicePromptMl: 'കിസാൻ സംഭരണ ടോൾ-ഫ്രീ സേവനത്തിലേക്ക് സ്വാഗതം. തെലുങ്കിന് 1, ഹിന്ദിക്ക് 2, ഇംഗ്ലീഷിന് 3, മലയാളത്തിന് 4 അമർത്തുക.',
+      options: ['1: Telugu', '2: Hindi', '3: English', '4: Malayalam']
     });
   }
 
@@ -2812,7 +2823,8 @@ app.post('/api/ivr/call-flow', (req, res) => {
       step: 2,
       voicePrompt: 'Please enter your 10-digit mobile number using your phone dialpad followed by the # key.',
       voicePromptTe: 'దయచేసి మీ 10 అంకెల మొబైల్ నంబర్‌ను డయల్ చేసి # కీ నొక్కండి.',
-      voicePromptHi: 'कृपया अपने फोन डायलपैड से अपना 10 अंकों का मोबाइल नंबर दर्ज करें और # दबाएं।'
+      voicePromptHi: 'कृपया अपने फोन डायलपैड से अपना 10 अंकों का मोबाइल नंबर दर्ज करें और # दबाएं।',
+      voicePromptMl: 'ദയവായി നിങ്ങളുടെ 10 അക്ക മൊബൈൽ നമ്പർ ഡയൽപാഡിൽ നൽകി # അമർത്തുക.'
     });
   }
 
@@ -2822,7 +2834,8 @@ app.post('/api/ivr/call-flow', (req, res) => {
       step: 3,
       voicePrompt: 'Select crop to sell: Press 1 for Paddy, Press 2 for Cotton, Press 3 for Maize, Press 4 for Wheat.',
       voicePromptTe: 'మీరు విక్రయించే పంటను ఎంచుకోండి: వరి ధాన్యం కొరకు 1, పత్తి కొరకు 2, మొక్కజొన్న కొరకు 3, గోధుమ కొరకు 4 నొక్కండి.',
-      voicePromptHi: 'फसल चुनें: धान के लिए 1, कपास के लिए 2, मक्का के लिए 3, गेहूं के लिए 4 दबाएं।'
+      voicePromptHi: 'फसल चुनें: धान के लिए 1, कपास के लिए 2, मक्का के लिए 3, गेहूं के लिए 4 दबाएं।',
+      voicePromptMl: 'വിള തിരഞ്ഞെടുക്കുക: നെല്ലിന് 1, പരുത്തിക്ക് 2, ചോളത്തിന് 3, ഗോതമ്പിന് 4 അമർത്തുക.'
     });
   }
 
@@ -2831,12 +2844,13 @@ app.post('/api/ivr/call-flow', (req, res) => {
     step: 4,
     voicePrompt: 'Your slot is confirmed! An SMS with your Queue Token has been dispatched to your mobile.',
     voicePromptTe: 'మీ స్లాట్ విజయవంతంగా బుక్ చేయబడింది! మీ క్యూ టోకెన్ ఎస్ఎమ్ఎస్ ద్వారా పంపబడింది.',
-    voicePromptHi: 'आपका स्लॉट बुक हो गया है! टोकन नंबर एसएमएस द्वारा भेज दिया गया है।'
+    voicePromptHi: 'आपका स्लॉट बुक हो गया है! टोकन नंबर एसएमएस द्वारा भेज दिया गया है।',
+    voicePromptMl: 'നിങ്ങളുടെ സ്ലോട്ട് സ്ഥിരീകരിച്ചു! ടോക്കൺ നമ്പർ എസ്എംഎസ് വഴി അയച്ചിട്ടുണ്ട്.'
   });
 });
 
 // Direct Telephone Slot Booking Endpoint
-app.post('/api/ivr/book-slot', (req, res) => {
+app.post('/api/ivr/book-slot', async (req, res) => {
   try {
     const { phone, cropChoice, centerCode, preferredDate } = req.body;
 
@@ -2846,8 +2860,12 @@ app.post('/api/ivr/book-slot', (req, res) => {
 
     const cleanPhone = normalizePhone(phone);
 
-    // Find or auto-register farmer
+    // Find or auto-register farmer (check MongoDB too)
     let farmer = memoryStore.farmers.find(f => f.phone === cleanPhone);
+    if (!farmer && isMongoConnected) {
+      farmer = await FarmerModel.findOne({ phone: cleanPhone }).lean();
+      if (farmer) memoryStore.farmers.push(farmer);
+    }
     if (!farmer) {
       farmer = {
         _id: 'f-ivr-' + Date.now(),
@@ -2932,7 +2950,17 @@ app.post('/api/ivr/book-slot', (req, res) => {
 
     io.emit('queue-update', { slotId: slot._id, centerCode: slot.centerCode, newCount: slot.bookedCount });
 
-    console.log(`📞 [IVR TELEPHONE BOOKING] Phone: ${cleanPhone} | Token: #${booking.queuePosition} | Crop: ${selectedCrop} | Center: ${slot.centerCode}`);
+    // Send real plain-text confirmation SMS via configured gateway (TextBee etc.)
+    const smsText = `Farmer Procurement booking confirmed. Token #${booking.queuePosition}, ${selectedCrop}, ${slot.date} (${slot.time}), ${slot.center}.`;
+    let smsResult = { sent: false };
+    try {
+      smsResult = await sendRealSms(cleanPhone, null, 'ivr_booking', smsText);
+    } catch (smsErr) {
+      console.warn('IVR confirmation SMS error:', smsErr.message);
+    }
+    const smsSent = Boolean(smsResult?.sent);
+
+    console.log(`📞 [IVR TELEPHONE BOOKING] Phone: ${cleanPhone} | Token: #${booking.queuePosition} | Crop: ${selectedCrop} | Center: ${slot.centerCode} | SMS: ${smsSent}`);
 
     res.json({
       success: true,
@@ -2944,7 +2972,10 @@ app.post('/api/ivr/book-slot', (req, res) => {
       date: slot.date,
       time: slot.time,
       farmerPhone: cleanPhone,
-      message: `Slot booked successfully via Telephone! Token #${booking.queuePosition} confirmed at ${slot.center}. SMS dispatched to +91 ${cleanPhone}.`
+      smsDispatched: smsSent,
+      message: smsSent
+        ? `Slot booked successfully via Telephone! Token #${booking.queuePosition} confirmed at ${slot.center}. Confirmation SMS sent to +91 ${cleanPhone}.`
+        : `Slot booked successfully via Telephone! Token #${booking.queuePosition} confirmed at ${slot.center}. (SMS gateway offline)`
     });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });

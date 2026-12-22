@@ -754,7 +754,8 @@ async function sendRealSms(phone, otp, purpose = 'login') {
     purpose.includes('government') || purpose.includes('officer') ? 'Government Officer Portal' :
     'Farmer Procurement Portal';
 
-  const message = `<#> Your Farmer Procurement verification code is: ${otp}. Valid for 10 minutes. Do NOT share this code with anyone. [YIP 9.0 Gov Portal]`;
+  // Keep message short and plain to avoid Indian carrier P2P OTP/spam filtering on personal SIMs
+  const message = `Farmer Procurement login code: ${otp} (valid for 10 min)`;
 
   let sent = false;
   let provider = 'None (Not Configured)';

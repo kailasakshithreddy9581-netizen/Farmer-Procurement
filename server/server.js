@@ -1184,8 +1184,8 @@ app.post('/api/auth/send-otp', async (req, res) => {
         safeDbSave(OfficerModel.create(officer), 'AutoOfficer');
       }
     }
-    // 2. Procurement Centre Admin Login / Registration
-    else if (purpose && (purpose.startsWith('admin') || purpose.includes('centre') || purpose.includes('center'))) {
+    // 2. Procurement Centre Admin Login (skip pre-creating placeholder during admin_register)
+    else if (purpose && (purpose.startsWith('admin') || purpose.includes('centre') || purpose.includes('center')) && purpose !== 'admin_register') {
       let admin = memoryStore.procurementAdmins.find(a => a.phone === cleanPhone) ||
                   memoryStore.procurementCenters.find(c => c.adminPhone === cleanPhone);
       if (!admin && isMongoConnected) {
@@ -1317,13 +1317,21 @@ app.post('/api/auth/verify-otp', async (req, res) => {
       safeDbSave(OtpModel.deleteOne({ phone: cleanPhone }), 'OtpConsume');
     }
 
-    // 1. Government Officer Check
-    let officer = memoryStore.governmentOfficers.find(o => o.phone === cleanPhone);
-    if (!officer && isMongoConnected) {
-      officer = await OfficerModel.findOne({ phone: cleanPhone }).lean();
-      if (officer) memoryStore.governmentOfficers.push(officer);
+    const normalizedPurpose = String(purpose || '').trim().toLowerCase();
+    const isOfficerPurpose = ['government', 'government_login', 'government_register', 'mandal', 'mandal_login'].includes(normalizedPurpose);
+    const isAdminPurpose = ['admin', 'admin_login', 'admin_register'].includes(normalizedPurpose);
+    const isFarmerPurpose = ['farmer', 'farmer_login', 'login', 'farmer_register'].includes(normalizedPurpose);
+
+    // 1. Government Officer Check (strictly when officer portal is requested, or fallback auto-detect if no purpose was sent)
+    let officer = null;
+    if (isOfficerPurpose || !normalizedPurpose) {
+      officer = memoryStore.governmentOfficers.find(o => o.phone === cleanPhone);
+      if (!officer && isMongoConnected) {
+        officer = await OfficerModel.findOne({ phone: cleanPhone }).lean();
+        if (officer) memoryStore.governmentOfficers.push(officer);
+      }
     }
-    if (officer || purpose === 'government' || purpose === 'government_login' || purpose === 'mandal' || purpose === 'mandal_login') {
+    if (isOfficerPurpose || (!normalizedPurpose && officer)) {
       const officerObj = officer || {
         _id: 'gov-' + Date.now(),
         name: name || 'Dr. Jayaprakash K. Menon',
@@ -1349,14 +1357,17 @@ app.post('/api/auth/verify-otp', async (req, res) => {
       });
     }
 
-    // 2. Procurement Admin Check
-    let admin = memoryStore.procurementAdmins.find(a => a.phone === cleanPhone) ||
-                memoryStore.procurementCenters.find(c => c.adminPhone === cleanPhone);
-    if (!admin && isMongoConnected) {
-      admin = await AdminModel.findOne({ phone: cleanPhone }).lean();
-      if (admin) memoryStore.procurementAdmins.push(admin);
+    // 2. Procurement Admin Check (strictly when admin portal is requested, or fallback auto-detect if no purpose was sent)
+    let admin = null;
+    if (isAdminPurpose || !normalizedPurpose) {
+      admin = memoryStore.procurementAdmins.find(a => a.phone === cleanPhone) ||
+              memoryStore.procurementCenters.find(c => c.adminPhone === cleanPhone);
+      if (!admin && isMongoConnected) {
+        admin = await AdminModel.findOne({ phone: cleanPhone }).lean();
+        if (admin) memoryStore.procurementAdmins.push(admin);
+      }
     }
-    if (admin || purpose === 'admin' || purpose === 'admin_login' || purpose === 'admin_register') {
+    if (isAdminPurpose || (!normalizedPurpose && admin)) {
       const centerCode = bodyCenterCode || admin?.centerCode || (memoryStore.procurementCenters[0]?.centerCode || 'CENT-KER-PLK-01');
       const center = memoryStore.procurementCenters.find(c => c.centerCode === centerCode) || memoryStore.procurementCenters[0];
       const adminName = name || admin?.name || center?.adminName || 'Procurement Center Admin';
@@ -1374,9 +1385,13 @@ app.post('/api/auth/verify-otp', async (req, res) => {
         memoryStore.procurementAdmins.push(adminObj);
         safeDbSave(AdminModel.create(adminObj), 'NewAdmin');
       } else {
-        if (name) admin.name = name;
-        if (address) admin.address = address;
-        if (bodyCenterCode) admin.centerCode = bodyCenterCode;
+        let updated = false;
+        if (name && admin.name !== name) { admin.name = name; updated = true; }
+        if (address && admin.address !== address) { admin.address = address; updated = true; }
+        if (bodyCenterCode && admin.centerCode !== bodyCenterCode) { admin.centerCode = bodyCenterCode; updated = true; }
+        if (updated) {
+          safeDbSave(AdminModel.findOneAndUpdate({ phone: cleanPhone }, admin, { upsert: true }), 'UpdateAdminOnLogin');
+        }
       }
 
       return res.json({
@@ -1390,37 +1405,39 @@ app.post('/api/auth/verify-otp', async (req, res) => {
       });
     }
 
-    // 3. Farmer Check (default fallback)
-    let farmer = memoryStore.farmers.find(f => f.phone === cleanPhone);
-    if (!farmer && isMongoConnected) {
-      farmer = await FarmerModel.findOne({ phone: cleanPhone }).lean();
-      if (farmer) memoryStore.farmers.push(farmer);
-    }
-    if (!farmer) {
-      farmer = {
-        _id: 'f-' + Date.now(),
-        name: name || ('Farmer (' + cleanPhone.slice(-4) + ')'),
-        phone: cleanPhone,
-        aadhar: '5421-9876-1234',
-        address: address || 'Alathur Gramam, Palakkad District, Kerala - 678541',
-        district: 'Palakkad (Nellara / Rice Bowl)',
-        mandal: 'Alathur',
-        bankAccount: '987612345678',
-        ifscCode: 'KLGB0040188',
-        upi: cleanPhone + '@upi',
-        createdAt: new Date()
-      };
-      memoryStore.farmers.push(farmer);
-      safeDbSave(FarmerModel.create(farmer), 'NewFarmer');
-    }
+    // 3. Farmer Check (default / explicit farmer portal)
+    if (isFarmerPurpose || !normalizedPurpose || true) {
+      let farmer = memoryStore.farmers.find(f => f.phone === cleanPhone);
+      if (!farmer && isMongoConnected) {
+        farmer = await FarmerModel.findOne({ phone: cleanPhone }).lean();
+        if (farmer) memoryStore.farmers.push(farmer);
+      }
+      if (!farmer) {
+        farmer = {
+          _id: 'f-' + Date.now(),
+          name: name || ('Farmer (' + cleanPhone.slice(-4) + ')'),
+          phone: cleanPhone,
+          aadhar: '5421-9876-1234',
+          address: address || 'Alathur Gramam, Palakkad District, Kerala - 678541',
+          district: 'Palakkad (Nellara / Rice Bowl)',
+          mandal: 'Alathur',
+          bankAccount: '987612345678',
+          ifscCode: 'KLGB0040188',
+          upi: cleanPhone + '@upi',
+          createdAt: new Date()
+        };
+        memoryStore.farmers.push(farmer);
+        safeDbSave(FarmerModel.create(farmer), 'NewFarmer');
+      }
 
-    return res.json({
-      success: true,
-      message: 'Farmer logged in successfully',
-      role: 'farmer',
-      farmerId: farmer._id,
-      farmer
-    });
+      return res.json({
+        success: true,
+        message: 'Farmer logged in successfully',
+        role: 'farmer',
+        farmerId: farmer._id,
+        farmer
+      });
+    }
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
   }

@@ -274,15 +274,10 @@ function AdminPanel({ language = 'en' }) {
         address: adminAddressInput.trim() || undefined
       });
 
-      if (res.data.success) {
-        const adminData = res.data.admin || {
-          phone: authPhone.trim(),
-          name: res.data.center?.adminName || 'Procurement Admin',
-          address: res.data.center?.adminAddress || '',
-          centerCode: res.data.centerCode || 'CENT-PAT-01'
-        };
+      if (res.data.success && res.data.admin) {
+        const adminData = res.data.admin;
         setAdminUser(adminData);
-        setSelectedCenterCode(adminData.centerCode || res.data.centerCode || 'CENT-PAT-01');
+        setSelectedCenterCode(adminData.centerCode || res.data.centerCode || 'CENT-KER-PLK-01');
         localStorage.setItem('procurementAdmin', JSON.stringify(adminData));
         fetchCenters();
       } else {

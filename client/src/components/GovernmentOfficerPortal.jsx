@@ -196,17 +196,12 @@ function GovernmentOfficerPortal({ language = 'en' }) {
         purpose: 'government'
       });
 
-      if (res.data.success) {
-        const officerObj = res.data.officer || {
-          name: 'Dr. K. Sudhakar Rao',
-          phone: phone.trim(),
-          district: selectedDistrict,
-          designation: 'District Agricultural Officer'
-        };
+      if (res.data.success && res.data.officer) {
+        const officerObj = res.data.officer;
         setOfficer(officerObj);
         localStorage.setItem('governmentOfficer', JSON.stringify(officerObj));
       } else {
-        setAuthError('OTP verified, but no Government Officer profile linked.');
+        setAuthError(res.data.message || 'OTP verified, but no Government Officer profile linked.');
       }
     } catch (err) {
       setAuthError(err.response?.data?.message || 'Invalid or expired OTP code.');

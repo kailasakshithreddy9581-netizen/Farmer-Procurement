@@ -756,7 +756,7 @@ async function sendRealSms(phone, otp, purpose = 'login', customMessage = null) 
     'Farmer Procurement Portal';
 
   // Keep message short and plain to avoid Indian carrier P2P OTP/spam filtering on personal SIMs
-  const message = customMessage || `Farmer Procurement login code: ${otp} (valid for 10 min)`;
+  const message = customMessage || `use this: ${otp} to confirm on farmer portal (valid for 10 min)`;
 
   let sent = false;
   let provider = 'None (Not Configured)';
